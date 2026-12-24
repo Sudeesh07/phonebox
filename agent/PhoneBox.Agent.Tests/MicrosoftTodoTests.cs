@@ -28,11 +28,18 @@ public sealed class MicrosoftTodoTests : IDisposable
     private sealed class Recorded(params string[] answers) : HttpMessageHandler
     {
         public List<(HttpMethod Method, Uri Uri, string? Body, string? Auth)> Calls { get; } = [];
+        public TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource? PauseThird { get; init; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var body = request.Content == null ? null : await request.Content.ReadAsStringAsync(ct);
             Calls.Add((request.Method, request.RequestUri!, body, request.Headers.Authorization?.ToString()));
             var answer = answers[Calls.Count - 1];
+            if (Calls.Count == 3 && PauseThird != null)
+            {
+                Started.SetResult(ct);
+                await PauseThird.Task.WaitAsync(ct);
+            }
             return new(answer.StartsWith("{\"error\"") ? HttpStatusCode.BadRequest : HttpStatusCode.OK)
             {
                 Content = new StringContent(answer, System.Text.Encoding.UTF8, "application/json")
@@ -150,22 +157,111 @@ public sealed class MicrosoftTodoTests : IDisposable
     }
 
     [Fact]
+    public async Task GrantFileIsPrivate()
+    {
+        using var agent = Agent(new Recorded(Device, Token));
+        await SignIn(agent);
+        if (OperatingSystem.IsWindows())
+        {
+            using var user = System.Security.Principal.WindowsIdentity.GetCurrent();
+            var acl = new FileInfo(path).GetAccessControl();
+            Assert.True(acl.AreAccessRulesProtected);
+            var rules = acl.GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier));
+            Assert.Equal(user.User, Assert.Single(rules.Cast<System.Security.AccessControl.FileSystemAccessRule>()).IdentityReference);
+        }
+        else Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+    }
+
+    [Fact]
+    public async Task RemovingBoardStopsFurtherGraphPages()
+    {
+        var handler = new Recorded(Device, Token, Fixture("lists")) { PauseThird = new() };
+        using var agent = Agent(handler);
+        await SignIn(agent);
+        string? view = "all";
+        var panel = agent.Panel(() => view, default);
+        await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        view = null;
+        handler.PauseThird.SetResult();
+        Assert.Equal(404, Status(await panel));
+        Assert.Equal(3, handler.Calls.Count);
+    }
+
+    [Fact]
+    public async Task PanelTimeoutLeavesOneSharedRefreshRunning()
+    {
+        var handler = new Recorded(Device, Token, Fixture("lists"), Fixture("tasks")) { PauseThird = new() };
+        using var agent = Agent(handler);
+        await SignIn(agent);
+        using var caller = new CancellationTokenSource();
+        var first = agent.Panel(() => "all", caller.Token);
+        var graph = await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        caller.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        Assert.False(graph.IsCancellationRequested);
+        var second = agent.Panel(() => "all", default);
+        handler.PauseThird.SetResult();
+        Assert.Equal(2, Json(await second)["snapshot"]!["cards"]!.AsArray().Count);
+        Assert.Single(Json(await agent.Panel(() => "today", default))["snapshot"]!["cards"]!.AsArray());
+        Assert.Equal(4, handler.Calls.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DisconnectStopsRenewalOrGraphWithoutWaiting(bool renew)
+    {
+        var handler = new Recorded(Device, Token, renew ? Token : Fixture("lists")) { PauseThird = new() };
+        using var agent = Agent(handler);
+        await SignIn(agent);
+        if (renew) clock.Now = clock.Now.AddHours(2);
+        var panel = agent.Panel(() => "all", default);
+        var request = await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await agent.Account("disconnect", null, null, default).WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(File.Exists(path));
+        Assert.False((bool)Json(await panel)["enabled"]!);
+        Assert.True(request.IsCancellationRequested);
+        Assert.Equal(3, handler.Calls.Count);
+    }
+
+    [Fact]
+    public void OnlySharedPagesQualifyAndRollbackCannotRestoreOpen()
+    {
+        var board = new WidgetConfig { Type = "trello", Id = "tasks" };
+        board.Set("source", "todo");
+        board.Set("open", true);
+        var stack = new WidgetConfig { Type = "stack", Id = "s" };
+        stack.Set("widgets", """[{"type":"trello","enabled":false,"options":{"source":"todo","open":true}}]""");
+        var config = ConfigStore.Normalize(new AgentConfig {
+            Pages = [new() { Id = "work", Widgets = [board, stack] }, new() { Id = "other" }],
+            Phones = [new() { Id = "one", Pages = ["work"] }, new() { Id = "two", Pages = ["other"] }]
+        });
+        Assert.Null(MicrosoftTodo.View(config, "work/tasks"));
+        config.Phones[1].Pages = ["missing"];
+        Assert.Null(MicrosoftTodo.View(config, "work/tasks"));
+        config.Phones[1].Pages = ["work"];
+        Assert.Equal("all", MicrosoftTodo.View(config, "work/tasks"));
+        Assert.False(board.Bool("open") == true);
+        Assert.False(Assert.Single(StackWidgets.Children(stack)).Options!.ContainsKey("open"));
+    }
+
+    [Fact]
     public void SourceIsScopedToEnabledBoardsAndNeverEnablesTrelloOpen()
     {
         var board = new WidgetConfig { Id = "tasks", Type = "trello" };
         board.Set("open", true);
         var page = new PageConfig { Id = "p", Widgets = [board] };
         var config = new AgentConfig { Pages = [page] };
-        Assert.Null(MicrosoftTodo.View(config, null, "p/tasks"));
+        Assert.Null(MicrosoftTodo.View(config, "p/tasks"));
         Assert.True(TrelloMonitor.Wanted(config));
         Assert.True(TrelloMonitor.OpenAllowed(config, "p", "tasks"));
         board.Set("source", "todo");
-        Assert.Equal("all", MicrosoftTodo.View(config, null, "p/tasks"));
+        Assert.Equal("all", MicrosoftTodo.View(config, "p/tasks"));
         Assert.False(TrelloMonitor.Wanted(config));
         Assert.False(TrelloMonitor.OpenAllowed(config));
         Assert.False(TrelloMonitor.OpenAllowed(config, "p", "tasks"));
         page.Enabled = false;
-        Assert.Null(MicrosoftTodo.View(config, null, "p/tasks"));
+        Assert.Null(MicrosoftTodo.View(config, "p/tasks"));
         Assert.True(Lan.AllowedOverLan("/api/todo"));
         Assert.False(Lan.AllowedOverLan("/api/todo-account/connect"));
         Assert.False(Lan.AllowedOverLan("/api/todo-account/poll"));

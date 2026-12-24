@@ -1210,7 +1210,7 @@ app.MapPost("/api/todo-account/{action}", (string action, Guid? client, Guid? at
 app.MapGet("/api/todo", (string? widget, HttpRequest req, MicrosoftTodo todo, ConfigStore cfg, CancellationToken ct) =>
 {
     req.HttpContext.Response.Headers.CacheControl = "no-store";
-    return todo.Panel(() => MicrosoftTodo.View(cfg.Get(), req.Headers["X-PhoneBox-Device"], widget), ct);
+    return todo.Panel(() => MicrosoftTodo.View(cfg.Get(), widget), ct);
 });
 
 // Task board: the cached Trello cards only (a phone request never calls Trello). The key and token stay on the computer.

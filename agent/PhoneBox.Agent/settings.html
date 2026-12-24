@@ -4117,6 +4117,10 @@ function optionField(w, o, onValChange, stack) {
   }
   const v = optVal(w, o);
   const set = (key, val) => {
+    if (w.type === 'trello' && key === 'source' && val === 'todo') {
+      if (w.options) delete w.options.open;
+      if (onValChange) onValChange('open', undefined);
+    }
     if (onValChange) { w.options = w.options || {}; w.options[key] = val; onValChange(key, val); }
     else setWOpt(w, key, val);
   };

@@ -31,10 +31,22 @@ Each board shows up to 200 matching tasks. The Trello rule, board filter and car
 
 ## Privacy and disconnecting
 
+Use a page shared by **all configured phones**. A phone with no page selection includes every page.
+If any phone has a page selection that omits the board’s page, no panel can load that board.
+Pairing uses a shared key, so any paired panel can request a shared board. Only connect an account
+if you trust all paired panels with its task summaries.
+
 The agent requests delegated `Tasks.Read` and `offline_access` to refresh its sign-in. It reads Microsoft Graph
-on demand when a Microsoft board is visible. Boards share one reading for five minutes. The phone receives
+on demand when a Microsoft board is visible. If the panel times out, the agent can finish the same read
+in the background for up to three minutes. Boards share one reading for five minutes. The phone receives
 only the task title, list name, due date, importance and completion state. Task notes and tokens stay off the panel.
 
 Switch the source or remove the board to stop its requests. **Disconnect** in desktop Settings removes the
 saved sign-in and clears cached data for all boards on this computer. A panel already showing tasks updates
 on its next check. Disconnecting from PhoneBox leaves the Microsoft app registration in place.
+
+## Downgrading
+
+Saving a Microsoft board clears its Trello card-opening permission. Older agents treat every Task board
+as Trello. Before downgrading, disconnect Microsoft To Do, remove Microsoft boards (including stack cards)
+and save Settings. Check older backups for enabled Trello card opening before restoring them.

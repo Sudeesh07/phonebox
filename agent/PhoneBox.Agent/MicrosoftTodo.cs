@@ -20,16 +20,27 @@ internal sealed class MicrosoftTodo(string file, IDataProtector protector, HttpC
     private sealed record Pending(Guid Client, Guid Attempt, string Code, DateTimeOffset Until, int Interval);
     internal sealed record Card(string Name, string List, DateOnly? Date, bool Star, bool Done, string? Completed);
     private readonly SemaphoreSlim gate = new(1);
+    // Only desktop sign-in uses gate. Never hold state across a network wait.
+    private readonly object state = new();
+    private CancellationTokenSource? refresh;
+    private Task reading = Task.CompletedTask;
     private Pending? pending;
     private DateTimeOffset nextPoll, renew, nextRead;
     private string? access;
     private Card[]? cards;
     private DateTimeOffset Now => clock.GetUtcNow();
 
-    public void Dispose() => http.Dispose();
+    public void Dispose()
+    {
+        lock (state) Clear();
+        http.Dispose();
+    }
 
     private void Clear()
     {
+        if (refresh != null) _ = refresh.CancelAsync();
+        refresh = null;
+        reading = Task.CompletedTask;
         pending = null;
         access = null;
         cards = null;
@@ -40,12 +51,10 @@ internal sealed class MicrosoftTodo(string file, IDataProtector protector, HttpC
     {
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         var temp = file + "." + Guid.NewGuid();
-        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
-        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         try
         {
             var bytes = protector.Protect(JsonSerializer.SerializeToUtf8Bytes(login));
-            using (var stream = new FileStream(temp, options)) stream.Write(bytes);
+            using (var stream = AppPaths.CreateNewPrivate(temp)) stream.Write(bytes);
             File.Move(temp, file, true);
         }
         finally { File.Delete(temp); }
@@ -65,7 +74,7 @@ internal sealed class MicrosoftTodo(string file, IDataProtector protector, HttpC
         var refresh = (string?)token["refresh_token"] ?? previous;
         var bearer = (string?)token["access_token"];
         if (string.IsNullOrEmpty(refresh) || string.IsNullOrEmpty(bearer)) throw new InvalidDataException();
-        if (refresh != previous) Save(new Login(client, refresh));
+        if (refresh != previous || OperatingSystem.IsWindows()) Save(new Login(client, refresh));
         // Refreshing the existing account must not cancel another sign-in awaiting confirmation.
         cards = null;
         nextRead = default;
@@ -82,8 +91,11 @@ internal sealed class MicrosoftTodo(string file, IDataProtector protector, HttpC
         {
             if (action == "disconnect")
             {
-                File.Delete(file);
-                Clear();
+                lock (state)
+                {
+                    Clear();
+                    File.Delete(file);
+                }
                 return Results.Json(new { connected = false });
             }
             if (action == "connect" && (client ?? DefaultClientId) is Guid id && id != Guid.Empty)
@@ -116,70 +128,141 @@ internal sealed class MicrosoftTodo(string file, IDataProtector protector, HttpC
             if (error == "authorization_pending") return Results.Json(new { interval = p.Interval });
             pending = null;
             if (error != null) return Results.BadRequest();
-            Accept(p.Client, token);
+            lock (state)
+            {
+                Clear();
+                Accept(p.Client, token);
+            }
             return Results.Json(new { connected = true });
         }
         catch (Exception) { return Results.StatusCode(502); } // Never relay identity errors or credentials.
         finally { gate.Release(); }
     }
 
-    internal static string? View(AgentConfig config, string? device, string? key)
+    // Older agents ignore source. Remove the Trello permission even on disabled stack cards.
+    internal static void RemoveTrelloOpen(WidgetConfig widget)
     {
-        var board = PanelWidgets.Find(config, device, key, TrelloMonitor.WidgetType);
+        if (widget.Type == "trello" && widget.Str("source") == "todo") widget.Options?.Remove("open");
+        if (widget.Type != "stack" || widget.Options == null || !widget.Options.TryGetValue("widgets", out var raw)) return;
+        var encoded = raw.ValueKind == JsonValueKind.String;
+        try
+        {
+            if (JsonNode.Parse(encoded ? raw.GetString()! : raw.GetRawText()) is not JsonArray items) return;
+            var changed = false;
+            foreach (var item in items.OfType<JsonObject>())
+                if (item["type"]?.ToString() == "trello" && item["options"] is JsonObject options &&
+                    options["source"]?.ToString() == "todo")
+                    changed |= options.Remove("open");
+            if (changed) widget.Set("widgets", encoded ? items.ToJsonString() : (object)items);
+        }
+        catch (JsonException) { } // Same malformed cards ignored by StackWidgets.Children.
+    }
+
+    internal static string? View(AgentConfig config, string? key)
+    {
+        // Pairing authenticates a shared key, not the device name. Never use PagesFor's fallback here.
+        var pages = config.Pages.Where(page => config.Phones.All(phone =>
+            phone.Pages is not { Count: > 0 } || phone.Pages.Contains(page.Id)));
+        var board = PanelWidgets.FindOnPages(pages, key, TrelloMonitor.WidgetType);
         return board?.Str("source") == "todo" ? board.Str("view") ?? "all" : null;
     }
 
     internal async Task<IResult> Panel(Func<string?> view, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         if (view() == null) return Results.NotFound();
-        await gate.WaitAsync(ct);
-        try
+        Task work;
+        lock (state)
         {
-            if (view() == null) return Results.NotFound();
             if (!File.Exists(file)) return Results.Json(new { enabled = false });
-            if (Now >= nextRead)
+            if (refresh == null && Now >= nextRead)
             {
-                nextRead = Now.AddMinutes(1); // back off on failures, including failed refreshes
                 cards = null;
-                if (access == null || Now >= renew)
-                {
-                    var login = JsonSerializer.Deserialize<Login>(protector.Unprotect(File.ReadAllBytes(file)))!;
-                    var token = await Identity("token", new()
-                    {
-                        ["client_id"] = login.Client.ToString(), ["grant_type"] = "refresh_token",
-                        ["refresh_token"] = login.Refresh, ["scope"] = Scope
-                    }, ct);
-                    if ((string?)token["error"] == "invalid_grant")
-                    {
-                        File.Delete(file);
-                        access = null;
-                        return Results.Json(new { enabled = false });
-                    }
-                    Accept(login.Client, token, login.Refresh);
-                }
-                if (view() == null) return Results.NotFound();
-                cards = await Read(http, access!, ct, () => view() != null);
-                nextRead = Now.AddMinutes(5);
+                refresh = new(TimeSpan.FromMinutes(3));
+                reading = Refresh(view, refresh);
             }
-            if (view() is not { } selected) return Results.NotFound();
+            work = reading;
+        }
+        // A panel timeout ends just this wait. The next poll joins the same read or uses its cache.
+        await work.WaitAsync(ct);
+        if (view() is not { } selected) return Results.NotFound();
+        lock (state)
+        {
+            if (!File.Exists(file)) return Results.Json(new { enabled = false });
             if (cards == null) return Results.StatusCode(503);
             var today = DateOnly.FromDateTime(clock.GetLocalNow().DateTime);
             var shown = Filter(cards, selected, today).Take(200)
                 .Select(c => new { name = c.Name, list = c.List, date = c.Date, star = c.Star, done = c.Done });
             return Results.Json(new { enabled = true, snapshot = new { connected = true, cards = shown } });
         }
-        catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Unauthorized)
+    }
+
+    private async Task Refresh(Func<string?> view, CancellationTokenSource job)
+    {
+        await Task.Yield();
+        var ct = job.Token;
+        try
         {
-            access = null;
-            nextRead = Now.AddMinutes(1);
-            return Results.StatusCode(503);
+            if (view() == null) return;
+            Login? login = null;
+            string? bearer;
+            lock (state)
+            {
+                if (refresh != job || ct.IsCancellationRequested) return;
+                bearer = access;
+                if (bearer == null || Now >= renew)
+                    login = JsonSerializer.Deserialize<Login>(protector.Unprotect(File.ReadAllBytes(file)))
+                        ?? throw new InvalidDataException();
+            }
+            if (login != null)
+            {
+                var token = await Identity("token", new()
+                {
+                    ["client_id"] = login.Client.ToString(), ["grant_type"] = "refresh_token",
+                    ["refresh_token"] = login.Refresh, ["scope"] = Scope
+                }, ct);
+                lock (state)
+                {
+                    if (refresh != job || ct.IsCancellationRequested) return;
+                    if ((string?)token["error"] == "invalid_grant")
+                    {
+                        File.Delete(file);
+                        access = null;
+                        return;
+                    }
+                    Accept(login.Client, token, login.Refresh);
+                    bearer = access;
+                }
+            }
+            var result = await Read(http, bearer!, ct, () => view() != null);
+            if (view() == null) return;
+            lock (state)
+            {
+                if (refresh != job || ct.IsCancellationRequested) return;
+                cards = result;
+                nextRead = Now.AddMinutes(5);
+            }
         }
-        catch (Exception)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && view() == null) { }
+        catch (Exception error)
         {
-            nextRead = Now.AddMinutes(1);
-            return Results.StatusCode(502);
+            lock (state)
+            {
+                if (refresh == job)
+                {
+                    if (error is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized }) access = null;
+                    nextRead = Now.AddMinutes(1);
+                }
+            }
         }
-        finally { gate.Release(); }
+        finally
+        {
+            lock (state)
+            {
+                if (refresh == job) refresh = null;
+                job.Dispose();
+            }
+        }
     }
 
     internal static IEnumerable<Card> Filter(Card[] tasks, string view, DateOnly today)

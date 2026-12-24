@@ -143,7 +143,9 @@ Last updated: 2026-12-23 (PhoneBox 0.13.0).
   user code. The agent keeps the access token in memory and protects the refresh token and client ID with
   ASP.NET Core Data Protection in a file with a `.todo-read` suffix beside the config. Protect that computer account
   and its key storage. Settings shows connection status and never returns tokens. **Disconnect** clears this file
-  and the cached tasks. See [the setup guide](docs/MICROSOFT-TODO.md).
+  and the cached tasks. New sign-in files are owner-only. Paired panels share credentials for panel access,
+  so Microsoft boards return tasks only on pages shared by all configured phone layouts. Any paired panel
+  can request those boards. See [the setup guide](docs/MICROSOFT-TODO.md).
 - **Trello key and token**: the API key and token for the Task board widget are stored in `config.json` on this computer.
   They are write-only: the settings page never gets them back, and they are never sent to the phone, written to the log or
   shown in an error. The cards the agent reads with them stay in memory only. The phone gets each card's id, title, due
