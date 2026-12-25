@@ -25,7 +25,7 @@ Existing boards keep using [Trello](TRELLO.md).
 - **Due today** uses the computer’s calendar date. Microsoft To Do’s manual My Day selection is unavailable.
 - **Important** shows open tasks marked with a star.
 - **Planned** shows open tasks with due dates, including overdue tasks.
-- **Completed** shows finished tasks, most recently completed first.
+- **Completed** shows up to 200 of the most recently finished tasks across all lists.
 
 Each board shows up to 200 matching tasks. The Trello rule, board filter and card-opening option apply only to Trello.
 
@@ -38,7 +38,14 @@ if you trust all paired panels with its task summaries.
 
 The agent requests delegated `Tasks.Read` and `offline_access` to refresh its sign-in. It reads Microsoft Graph
 on demand when a Microsoft board is visible. If the panel times out, the agent can finish the same read
-in the background for up to three minutes. Boards share one reading for five minutes. The phone receives
+in the background for up to two minutes total. Open tasks and completed tasks are cached separately
+for five minutes. Only a visible Completed board requests finished tasks. The agent asks for the newest
+200 per list. If Microsoft rejects filtering or sorting, the agent reads the full list and filters locally.
+
+On macOS and Linux, the key that protects the sign-in is stored under the same user account, so protection
+depends on file permissions. If the agent cannot decrypt a saved sign-in, connect again in Settings.
+
+The phone receives
 only the task title, list name, due date, importance and completion state. Task notes and tokens stay off the panel.
 
 Switch the source or remove the board to stop its requests. **Disconnect** in desktop Settings removes the

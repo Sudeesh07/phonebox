@@ -139,7 +139,7 @@ builder.Services.AddSingleton(sp => new IosUsbBridge(
     sp.GetRequiredService<ILogger<IosUsbBridge>>()));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<IosUsbBridge>());
 builder.Services.AddSingleton<SpotifyControl>();
-builder.Services.AddDataProtection();
+MicrosoftTodo.ConfigureProtection(builder.Services);
 builder.Services.AddSingleton(sp => new MicrosoftTodo(configPath + ".todo-read",
     sp.GetRequiredService<IDataProtectionProvider>().CreateProtector("PhoneBox.MicrosoftTodo.Read"),
     new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })

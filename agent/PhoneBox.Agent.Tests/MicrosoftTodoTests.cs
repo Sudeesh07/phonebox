@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using PhoneBox.Agent;
 using Xunit;
 
@@ -22,6 +23,14 @@ public sealed class MicrosoftTodoTests : IDisposable
     {
         public DateTimeOffset Now = new(2025, 1, 2, 12, 0, 0, TimeSpan.Zero);
         public override DateTimeOffset GetUtcNow() => Now;
+        public TimeSpan? Deadline;
+        public Action? Expire;
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Deadline = dueTime;
+            Expire = () => callback(state);
+            return base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, period);
+        }
         public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
     }
 
@@ -92,7 +101,7 @@ public sealed class MicrosoftTodoTests : IDisposable
     [Fact]
     public async Task OnlyReadsWhenRequestedAndNeverReturnsSecretsOrBodies()
     {
-        var handler = new Recorded(Device, Token, Fixture("lists"), Fixture("tasks"));
+        var handler = new Recorded(Device, Token, Fixture("lists"), Fixture("tasks"), Fixture("lists"), Fixture("tasks"));
         using var agent = Agent(handler);
         await SignIn(agent);
         Assert.DoesNotContain("private-", File.ReadAllText(path));
@@ -111,7 +120,7 @@ public sealed class MicrosoftTodoTests : IDisposable
             Assert.DoesNotContain("private", data.ToJsonString());
             Assert.DoesNotContain("id0", data.ToJsonString());
         }
-        Assert.Equal(4, handler.Calls.Count);
+        Assert.Equal(6, handler.Calls.Count);
         Assert.All(handler.Calls.Skip(2), call =>
         {
             Assert.Equal(HttpMethod.Get, call.Method);
@@ -122,7 +131,7 @@ public sealed class MicrosoftTodoTests : IDisposable
         await agent.Account("disconnect", null, null, default);
         Assert.False(File.Exists(path));
         Assert.False((bool)Json(await agent.Panel(() => "all", default))["enabled"]!);
-        Assert.Equal(4, handler.Calls.Count);
+        Assert.Equal(6, handler.Calls.Count);
     }
 
     [Fact]
@@ -147,13 +156,77 @@ public sealed class MicrosoftTodoTests : IDisposable
         var handler = new Recorded(Fixture("lists"), page, Fixture("tasks"));
         using var client = new HttpClient(handler);
         var tasks = await MicrosoftTodo.Read(client, "example", default);
-        Assert.Equal(3, tasks.Length);
+        Assert.Equal(2, tasks.Length);
         Assert.Equal(new DateOnly(2025, 1, 2), tasks[0].Date);
         Assert.Equal("Plan <weekend>", tasks[0].Name);
         var bad = new Recorded(Fixture("lists"), page.Replace("graph.microsoft.com", "example.org"));
         using var other = new HttpClient(bad);
         await Assert.ThrowsAsync<InvalidDataException>(() => MicrosoftTodo.Read(other, "example", default));
         Assert.Equal(2, bad.Calls.Count);
+    }
+
+    [Fact]
+    public async Task UnreadableSignInIsDisconnectedWithoutGraphCalls()
+    {
+        using (var agent = Agent(new Recorded(Device, Token))) await SignIn(agent);
+        var handler = new Recorded();
+        using var moved = new MicrosoftTodo(path, new EphemeralDataProtectionProvider().CreateProtector("other"),
+            new HttpClient(handler), clock);
+        Assert.False((bool)Json(await moved.Account("status", null, null, default))["connected"]!);
+        Assert.False((bool)Json(await moved.Panel(() => "all", default))["enabled"]!);
+        Assert.Empty(handler.Calls);
+    }
+
+    [Fact]
+    public void ProtectionUsesSameKeysAcrossInstallationPaths()
+    {
+        var keys = Directory.CreateTempSubdirectory();
+        ServiceProvider Provider(string root)
+        {
+            var services = new ServiceCollection();
+            services.AddDataProtection().PersistKeysToFileSystem(keys).SetApplicationName(root);
+            MicrosoftTodo.ConfigureProtection(services);
+            return services.BuildServiceProvider();
+        }
+        try
+        {
+            using var first = Provider("old-folder");
+            using var second = Provider("new-folder");
+            var saved = first.GetRequiredService<IDataProtectionProvider>().CreateProtector("todo").Protect("grant");
+            Assert.Equal("grant", second.GetRequiredService<IDataProtectionProvider>().CreateProtector("todo").Unprotect(saved));
+        }
+        finally { keys.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RejectedFilterRetriesWithoutQueryAndFiltersLocally(bool completed)
+    {
+        var handler = new Recorded(Fixture("lists"), """{"error":"unsupported"}""", Fixture("tasks"));
+        using var client = new HttpClient(handler);
+        var rows = await MicrosoftTodo.Read(client, "example", default, completed: completed);
+        Assert.Contains(completed ? "status eq 'completed'" : "status ne 'completed'",
+            Uri.UnescapeDataString(handler.Calls[1].Uri.Query));
+        Assert.Equal("?$top=100", handler.Calls[2].Uri.Query);
+        Assert.Equal(completed ? 1 : 2, rows.Length);
+        Assert.All(rows, row => Assert.Equal(completed, row.Done));
+    }
+
+    [Fact]
+    public async Task CompletedStopsAfterTwoHundredNewestTasks()
+    {
+        var page = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["value"] = Enumerable.Range(0, 100).Select(i => new { title = i.ToString(), status = "completed" }),
+            ["@odata.nextLink"] = "https://graph.microsoft.com/v1.0/me/todo/lists/list=/tasks?page=2"
+        });
+        var handler = new Recorded(Fixture("lists"), page, page);
+        using var client = new HttpClient(handler);
+        var tasks = await MicrosoftTodo.Read(client, "example", default, completed: true);
+        Assert.Equal(200, tasks.Length);
+        Assert.Equal(3, handler.Calls.Count);
+        Assert.Contains("$orderby=completedDateTime/dateTime desc", Uri.UnescapeDataString(handler.Calls[1].Uri.Query));
     }
 
     [Fact]
@@ -185,6 +258,22 @@ public sealed class MicrosoftTodoTests : IDisposable
         handler.PauseThird.SetResult();
         Assert.Equal(404, Status(await panel));
         Assert.Equal(3, handler.Calls.Count);
+    }
+
+    [Fact]
+    public async Task OverallDeadlineCancelsSlowReadAndAllowsLaterRetry()
+    {
+        var handler = new Recorded(Device, Token, Fixture("lists"), Fixture("lists"), Fixture("tasks")) { PauseThird = new() };
+        using var agent = Agent(handler);
+        await SignIn(agent);
+        var pending = agent.Panel(() => "all", default);
+        var graph = await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(TimeSpan.FromMinutes(2), clock.Deadline);
+        clock.Expire!();
+        Assert.Equal(503, Status(await pending.WaitAsync(TimeSpan.FromSeconds(5))));
+        Assert.True(graph.IsCancellationRequested);
+        clock.Now = clock.Now.AddMinutes(1);
+        Assert.Equal(2, Json(await agent.Panel(() => "all", default))["snapshot"]!["cards"]!.AsArray().Count);
     }
 
     [Fact]
