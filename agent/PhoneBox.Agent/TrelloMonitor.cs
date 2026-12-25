@@ -69,9 +69,13 @@ public sealed class TrelloMonitor : BackgroundService
 
     internal static TrelloSnapshot Empty(string? error) => new(false, error, null, []);
 
-    private static bool IsTrello(WidgetConfig w) => w.Type == WidgetType && w.Str("source") != "todo";
+    /// <summary>A Task board whose source is Trello: unknown sources use Trello, matching the panel.</summary>
+    private static bool IsTrello(string type, JsonElement? source) =>
+        type == WidgetType && !(source is { ValueKind: JsonValueKind.String } s && s.GetString() is GitHubTaskLists.Source or "todo");
 
-    /// <summary>A Trello Task board on an enabled page, or an enabled "a Trello card is due" rule.</summary>
+    private static bool IsTrello(WidgetConfig w) => IsTrello(w.Type, w.Opt("source"));
+
+    /// <summary>A Task board widget with Trello cards on an enabled page, or an enabled "a Trello card is due" rule.</summary>
     internal static bool Wanted(AgentConfig c) =>
         c.Widgets(enabledPagesOnly: true).Any(IsTrello) || c.Rules.Any(r => r.Enabled && r.Uses(RuleTrigger));
 
@@ -86,8 +90,14 @@ public sealed class TrelloMonitor : BackgroundService
     internal static bool OpenAllowed(AgentConfig c, string? pageId, string? widgetId)
     {
         if (string.IsNullOrEmpty(widgetId) || string.IsNullOrEmpty(pageId)) return false;
-        var w = PanelWidgets.Find(c, null, pageId + "/" + widgetId, WidgetType);
-        return w != null && IsTrello(w) && w.Bool("open") == true;
+        foreach (var w in c.Pages.Where(p => p.Enabled && p.Id == pageId).SelectMany(p => p.Widgets ?? []))
+        {
+            if (w.Id == widgetId) return IsTrello(w) && w.Bool("open") == true;
+            foreach (var child in StackWidgets.Children(w))
+                if (w.Id + ":" + child.Id == widgetId)
+                    return child.Enabled && IsTrello(child.Type, child.Options?.TryGetValue("source", out var source) == true ? source : null) && child.Options?.TryGetValue("open", out var open) == true && open.ValueKind == JsonValueKind.True;
+        }
+        return false;
     }
 
     private static string AccountOf(AgentConfig c) => (c.Trello.Key ?? "") + ":" + (c.Trello.Token ?? "");
