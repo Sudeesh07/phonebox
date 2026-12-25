@@ -75,3 +75,23 @@ test('desktop device sign-in shows only the short code and clears it after autho
   await page.locator('#todoDisconnect').evaluate(b => b.click());
   await expect(page.locator('#todoStatus')).toHaveText('Disconnected');
 });
+
+test.describe('a phone in another time zone than the computer', () => {
+  test.use({ timezoneId: 'UTC' });
+  test('a due day ends with the day the panel shows', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-12-26T01:00:00Z') }); // still 25 December, 17:00, at the computer
+    await page.addInitScript(() => {
+      window.__demoUtcOffset = -480;
+      localStorage.setItem('pb-demo-config', JSON.stringify({
+        night: { enabled: false }, rules: [], shortcuts: [], display: { language: 'en', computerTimeZone: true, idleReturnSec: 0 },
+        pages: [{ id: 'one', title: 'One', widgets: [{ id: 'tb', type: 'trello', x: 0, y: 0, w: 6, h: 5, options: { source: 'todo', view: 'all' } }] }],
+      }));
+    });
+    await page.goto('/panel/');
+    await expect(page.locator('.w-trello')).toHaveCount(1);
+    await page.clock.runFor(75_000); // the computer's time zone, then the list drawn again
+    const first = page.locator('.w-trello .tb-row').first(); // the demo's task of 25 December
+    await expect(first).toHaveClass(/tb-today/);
+    await expect(first.locator('.tb-due')).toContainText('25');
+  });
+});

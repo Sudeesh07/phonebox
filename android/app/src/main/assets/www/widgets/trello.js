@@ -1,4 +1,4 @@
-import { API, I18n, LOCALE, PANEL_HEADERS, api, h, pulseShown, t, toast, clockNow, wallNow, wallTime } from '../main.js';
+import { API, I18n, LOCALE, PANEL_HEADERS, api, h, pulseShown, t, toast, clockNow, wallNow, wallShift, wallTime } from '../main.js';
 import { W } from '../registry.js';
 import { every } from './helpers.js';
 import { createTaskLists } from './task-lists.js';
@@ -46,7 +46,7 @@ export function shownCards(cards, o, listed = listedBoards(o.boards)) {
 /** The time for a card due today (also one already past today), else the day and month. */
 function when(card) {
   if (card.due == null) return '';
-  if (card.date) return new Date(card.due).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' });
+  if (card.date) return new Date(card.date + 'T12:00').toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' });
   const d = wallTime(card.due);
   return d.toDateString() === wallNow().toDateString()
     ? d.toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' })
@@ -109,8 +109,9 @@ W.trello = {
       if (!data.enabled) { empty(todo ? t('s.idx.nav') + ' → Microsoft To Do → ' + t('todo.connect') : t('w.trello.turnOn')); return; }
       const s = data.snapshot || {};
       if (!s.connected && !(s.cards || []).length) { empty(s.error || t('w.loading')); return; }
-      // A To Do due date has no time. Keep it in today's group until the end of the local day.
-      const shown = todo ? s.cards.map(c => ({ ...c, due: c.date ? new Date(c.date + 'T23:59:59.999').getTime() : null }))
+      // A To Do due date has no time. Keep it in today's group until the end of the day the panel shows
+      // (the computer's with "Use the computer's time zone", which wallShift is the difference to).
+      const shown = todo ? s.cards.map(c => ({ ...c, due: c.date ? new Date(c.date + 'T23:59:59.999').getTime() - wallShift() * 60_000 : null }))
         : shownCards(s.cards, o, listed);
       const overdue = shown.filter((c) => dueGroup(c) === 'overdue').length;
       sub.textContent = overdue ? t('w.trello.overdue', { n: overdue }) : shown.length ? String(shown.length) : '';

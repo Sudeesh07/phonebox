@@ -230,6 +230,16 @@ public sealed class MicrosoftTodoTests : IDisposable
     }
 
     [Fact]
+    public async Task AVeryLongListIsReadForAHundredPagesAndDoesNotFailTheBoard()
+    {
+        string Page(int n) => $$"""{"value":[{"title":"{{n}}"}],"@odata.nextLink":"https://graph.microsoft.com/v1.0/me/todo/lists/list=/tasks?page={{n + 1}}"}""";
+        var handler = new Recorded([Fixture("lists"), .. Enumerable.Range(1, 101).Select(Page)]);
+        using var client = new HttpClient(handler);
+        Assert.Equal(100, (await MicrosoftTodo.Read(client, "example", default)).Length);
+        Assert.Equal(101, handler.Calls.Count);
+    }
+
+    [Fact]
     public async Task GrantFileIsPrivate()
     {
         using var agent = Agent(new Recorded(Device, Token));
@@ -329,6 +339,9 @@ public sealed class MicrosoftTodoTests : IDisposable
         config.Phones[1].Pages = ["missing"];
         Assert.Null(MicrosoftTodo.View(config, "work/tasks"));
         config.Phones[1].Pages = ["work"];
+        Assert.Equal("all", MicrosoftTodo.View(config, "work/tasks"));
+        config.Phones[1].Pages = ["other"];
+        config.Pages[0].SubPage = true; // every phone shows a sub page, whatever its selection
         Assert.Equal("all", MicrosoftTodo.View(config, "work/tasks"));
         Assert.False(board.Bool("open") == true);
         Assert.False(Assert.Single(StackWidgets.Children(stack)).Options!.ContainsKey("open"));

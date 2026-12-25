@@ -183,7 +183,8 @@ internal sealed class MicrosoftTodo(string file, IDataProtector protector, HttpC
     internal static string? View(AgentConfig config, string? key)
     {
         // Pairing authenticates a shared key, not the device name. Never use PagesFor's fallback here.
-        var pages = config.Pages.Where(page => config.Phones.All(phone =>
+        // A sub page belongs to every phone: it opens from a key on any page and has no place in a phone's selection.
+        var pages = config.Pages.Where(page => page.SubPage == true || config.Phones.All(phone =>
             phone.Pages is not { Count: > 0 } || phone.Pages.Contains(page.Id)));
         var board = PanelWidgets.FindOnPages(pages, key, TrelloMonitor.WidgetType);
         return board?.Str("source") == "todo" ? board.Str("view") ?? "all" : null;
@@ -311,12 +312,13 @@ internal sealed class MicrosoftTodo(string file, IDataProtector protector, HttpC
             var endpoint = new Uri(path);
             var items = new List<T>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            while (next != null && items.Count < limit)
+            // 100 pages are 10,000 rows: a longer list is read that far rather than failing the whole board
+            while (next != null && items.Count < limit && seen.Count < 100)
             {
                 if (!Uri.TryCreate(next, UriKind.Absolute, out var uri) ||
                     uri.GetLeftPart(UriPartial.Authority) != "https://graph.microsoft.com" ||
                     Uri.UnescapeDataString(uri.AbsolutePath) != Uri.UnescapeDataString(endpoint.AbsolutePath) ||
-                    !seen.Add(next) || seen.Count > 100)
+                    !seen.Add(next))
                     throw new InvalidDataException();
                 if (active?.Invoke() == false) throw new OperationCanceledException();
                 using var request = new HttpRequestMessage(HttpMethod.Get, uri);
