@@ -165,6 +165,28 @@ test('only ticking the checkbox posts the task and a failed write can be retried
   }
 });
 
+test('a checkbox keeps the keyboard focus when the list is read again', async ({ page }) => {
+  await page.clock.install();
+  const board = await show(page, 'all');
+  await expect(board.locator('.tb-row')).toHaveCount(4);
+  await page.evaluate(() => {
+    const original = window.fetch;
+    window.tasks = ['First', 'Second', 'Third'];
+    window.fetch = async (url, init) => String(url).includes('/api/todo?')
+      ? Response.json({ enabled: true, refreshInMs: 10000, snapshot: { connected: true, cards: window.tasks.map((name) => ({ name, list: 'Inbox', task: 'task-' + name })) } })
+      : original(url, init);
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event('phonebox-refresh')));
+  const tick = (name) => board.getByRole('checkbox', { name: 'Complete task · ' + name });
+  await tick('Second').focus();
+  await page.evaluate(() => { window.tasks = ['New', 'First', 'Second', 'Third']; window.dispatchEvent(new Event('phonebox-refresh')); });
+  await expect(tick('New')).toBeVisible();
+  await expect(tick('Second')).toBeFocused();
+  await page.evaluate(() => { window.tasks = ['New', 'First', 'Third']; window.dispatchEvent(new Event('phonebox-refresh')); });
+  await expect(tick('Second')).toHaveCount(0);
+  await expect(tick('Third')).toBeFocused();
+});
+
 test('manual refresh bypasses the cache and ordinary polls follow its remaining lifetime', async ({ page }) => {
   await page.clock.install();
   const board = await show(page, 'all');

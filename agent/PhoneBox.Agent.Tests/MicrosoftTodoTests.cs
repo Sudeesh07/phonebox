@@ -159,9 +159,9 @@ public sealed class MicrosoftTodoTests : IDisposable
         var data = Json(await agent.Panel(() => "all", default));
         var task = (Guid)data["snapshot"]!["cards"]![0]!["task"]!;
         Assert.Equal(502, Status(await agent.Complete(() => "all", task, default)));
+        Assert.Equal(409, Status(await agent.Complete(() => "all", task, default))); // nothing more before a fresh read
         var retry = Json(await agent.Panel(() => "all", default));
-        Assert.NotEqual(task, (Guid)retry["snapshot"]!["cards"]![0]!["task"]!);
-        Assert.Equal(404, Status(await agent.Complete(() => "all", task, default)));
+        Assert.Equal(task, (Guid)retry["snapshot"]!["cards"]![0]!["task"]!); // the same task, read again
         Assert.Single(handler.Calls, call => call.Method == HttpMethod.Patch);
     }
 
@@ -179,7 +179,7 @@ public sealed class MicrosoftTodoTests : IDisposable
         await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         clock.Now = clock.Now.AddSeconds(2);
         var refreshed = await FirstTask();
-        Assert.NotEqual(original, refreshed);
+        Assert.Equal(original, refreshed); // a board that still shows the earlier read can tick it
         Assert.Equal(409, Status(await agent.Complete(() => "all", refreshed, default)));
         await agent.Account("disconnect", null, null, default);
         await pending.WaitAsync(TimeSpan.FromSeconds(5));
@@ -254,6 +254,20 @@ public sealed class MicrosoftTodoTests : IDisposable
         Assert.Equal(3, handler.Calls.Count);
         clock.Now = clock.Now.AddMinutes(1);
         Assert.True((bool)Json(await agent.Panel(() => "all", default))["enabled"]!);
+    }
+
+    [Fact]
+    public async Task ATaskMovedToAnotherDayIsNotTickedFromAnOldRow()
+    {
+        var moved = System.Text.RegularExpressions.Regex.Replace(Fixture("tasks"), "\\d{4}-\\d{2}-\\d{2}T", "2031-01-02T");
+        var handler = new Recorded(Device, WriteToken, Fixture("lists"), Fixture("tasks"), Fixture("lists"), moved);
+        using var agent = Agent(handler);
+        await SignIn(agent, true);
+        var dated = Json(await agent.Panel(() => "all", default))["snapshot"]!["cards"]!.AsArray().First(c => c!["date"] != null)!;
+        var now = Json(await agent.Panel(() => "all", default, true))["snapshot"]!["cards"]!.AsArray().First(c => (string?)c!["name"] == (string?)dated["name"])!;
+        Assert.NotEqual((string?)dated["date"], (string?)now["date"]);
+        Assert.Equal(404, Status(await agent.Complete(() => "all", (Guid)dated["task"]!, default)));
+        Assert.DoesNotContain(handler.Calls, call => call.Method == HttpMethod.Patch);
     }
 
     [Fact]

@@ -76,6 +76,7 @@ function row(card, canOpen, open, complete, pending) {
   if (complete && card.task && !card.done) {
     const tick = h('input', 'tb-check');
     tick.type = 'checkbox';
+    tick.dataset.task = card.task;
     tick.setAttribute('aria-label', t('todo.complete') + ' · ' + card.name);
     tick.disabled = pending.has(card.task);
     tick.onclick = (event) => {
@@ -187,10 +188,16 @@ W.trello = {
       const before = last?.dataset.list === from ? last : null;
       const top = before?.scrollTop || 0;
       const focused = before?.contains(document.activeElement) ? document.activeElement.dataset.card : null;
+      const tasks = (el) => [...el.querySelectorAll('.tb-check')];
+      const ticked = before ? tasks(before).indexOf(document.activeElement) : -1;
       const list = h('div', 'tb-list', ...shown.map((c) => row(c, canOpen, open, todo ? complete : null, pending)));
       list.dataset.list = from;
       body.replaceChildren(list);
       list.scrollTop = top;
+      if (ticked >= 0) { // the same task's checkbox, or the one that took its place
+        const now = tasks(list), task = tasks(last)[ticked].dataset.task;
+        (now.find((c) => c.dataset.task === task) || now[Math.min(ticked, now.length - 1)])?.focus({ preventScroll: true });
+      }
       if (focused) [...list.children].find((r) => r.dataset.card === focused)?.focus({ preventScroll: true }); // not scrolled back to it
     };
     if (!todo) {

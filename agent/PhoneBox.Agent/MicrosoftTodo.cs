@@ -45,7 +45,12 @@ internal sealed class MicrosoftTodo(string file, IDataProtector protector, HttpC
     private readonly object state = new();
     private CancellationTokenSource? refresh;
     private readonly SemaphoreSlim renewal = new(1);
-    // Handles change on every read. A write in progress belongs to the underlying Graph task.
+    // A task keeps its handle across reads, so a tick on another board still finds it, and gets a new one with each start of
+    // the agent. Its due date is part of it: a repeating task that was ticked elsewhere is another task on its next day, and an
+    // old row must not tick that one. It is a keyed hash: Graph's own ids stay on this computer. A write in progress belongs to the Graph task.
+    private static readonly byte[] HandleKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+    private static Guid HandleOf(string list, string task, string? due) => new(System.Security.Cryptography.HMACSHA256.HashData(
+        HandleKey, JsonSerializer.SerializeToUtf8Bytes(new[] { list, task, due })).AsSpan(0, 16));
     private readonly Dictionary<(string List, string Task), CancellationTokenSource> completing = new();
     private Task reading = Task.CompletedTask;
     private Pending? pending;
@@ -447,7 +452,7 @@ internal sealed class MicrosoftTodo(string file, IDataProtector protector, HttpC
                         (string?)r["completedDateTime"]?["dateTime"])
                     {
                         ListId = editable ? source.Id : null, TaskId = editable ? taskId : null,
-                        Handle = editable ? Guid.NewGuid() : null
+                        Handle = editable ? HandleOf(source.Id, taskId!, due) : null
                     };
                 }
 
