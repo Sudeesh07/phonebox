@@ -2974,6 +2974,11 @@ body[data-theme="white"] .gs-star { color: #8a5a00; }
 .tb-list::-webkit-scrollbar { display: none; }
 .tb-row { flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; font: inherit; font-size: 13px; color: inherit; text-align: start; background: none; border: 0; padding: 0; }
 button.tb-row { cursor: pointer; }
+.w-trello .tb-title { overflow: visible; }
+.tb-heading { overflow: hidden; text-overflow: ellipsis; }
+.tb-refresh { min-width: 28px; margin-inline-end: 0; }
+.tb-check { flex: none; width: 24px; height: 24px; margin: 2px 0; cursor: pointer; accent-color: currentColor; }
+.tb-check:disabled { opacity: .5; cursor: wait; }
 .tb-labels { flex: none; display: flex; flex-direction: column; gap: 2px; width: 4px; align-self: stretch; justify-content: center; }
 .tb-label { width: 4px; min-height: 6px; flex: 1; max-height: 14px; border-radius: 2px; background: var(--dim); }
 .tb-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }

@@ -1288,16 +1288,18 @@ app.MapGet("/api/websites", (WebsiteMonitor sites, ConfigStore cfg) =>
     return Results.Json(new { enabled = w.Enabled, sites = sites.Snapshot(w) });
 });
 // The user code goes only to desktop Settings. Never forward the OAuth responses.
-app.MapPost("/api/todo-account/{action}", (string action, Guid? client, Guid? attempt, HttpRequest req, MicrosoftTodo todo, CancellationToken ct) =>
+app.MapPost("/api/todo-account/{action}", (string action, Guid? client, Guid? attempt, bool? write, HttpRequest req, MicrosoftTodo todo, CancellationToken ct) =>
 {
     req.HttpContext.Response.Headers.CacheControl = "no-store";
     return SettingsSecrets.IsSettingsPage(req.HttpContext.Connection.LocalPort == Port, req.Headers)
-        ? todo.Account(action, client, attempt, ct) : Task.FromResult<IResult>(Results.NotFound());
+        ? todo.Account(action, client, attempt, ct, write == true) : Task.FromResult<IResult>(Results.NotFound());
 });
-app.MapGet("/api/todo", (string? widget, HttpRequest req, MicrosoftTodo todo, ConfigStore cfg, CancellationToken ct) =>
+app.MapPost("/api/todo/complete", (string widget, Guid task, MicrosoftTodo todo, ConfigStore cfg, CancellationToken ct) =>
+    todo.Complete(() => MicrosoftTodo.View(cfg.Get(), widget), task, ct));
+app.MapGet("/api/todo", (string? widget, bool? refresh, HttpRequest req, MicrosoftTodo todo, ConfigStore cfg, CancellationToken ct) =>
 {
     req.HttpContext.Response.Headers.CacheControl = "no-store";
-    return todo.Panel(() => MicrosoftTodo.View(cfg.Get(), widget), ct);
+    return todo.Panel(() => MicrosoftTodo.View(cfg.Get(), widget), ct, refresh == true);
 });
 
 // Task board: the cached Trello cards only (a phone request never calls Trello). The key and token stay on the computer.

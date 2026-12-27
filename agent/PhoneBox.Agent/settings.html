@@ -1206,8 +1206,10 @@ body.solo #general > h2, body.solo #general > .lead { display: none; }
 
       <div class="card" data-area="connections">
         <h3>Microsoft To Do</h3>
-        <p class="hint"><span>Microsoft Graph</span> · <code>Tasks.Read</code> · <a href="https://github.com/ersinkoc/phonebox/blob/main/docs/MICROSOFT-TODO.md" target="_blank" rel="noopener noreferrer">docs/MICROSOFT-TODO.md</a></p>
-        <p class="hint" data-i18n="todo.hint">Read-only access while the task board is visible.</p>
+        <p class="hint"><span>Microsoft Graph</span> · <code id="todoScope">Tasks.Read</code> · <a href="https://github.com/ersinkoc/phonebox/blob/main/docs/MICROSOFT-TODO.md" target="_blank" rel="noopener noreferrer">docs/MICROSOFT-TODO.md</a></p>
+        <div class="row"><label class="switch"><input id="todoWrite" type="checkbox" aria-labelledby="todoWriteLabel" disabled><span></span></label>
+          <span id="todoWriteLabel" data-i18n="todo.write">Allow paired panels to complete tasks</span></div>
+        <p class="hint" data-i18n="todo.hint">Read-only by default. Disconnect before changing this permission.</p>
         <div class="field"><label for="todoClient" data-i18n="s.discord.clientId">Client ID</label><input id="todoClient" autocomplete="off" spellcheck="false" maxlength="36"></div>
         <div class="row"><button type="button" class="btn sm" id="todoConnect" data-i18n="todo.connect">Connect</button>
           <button type="button" class="btn sm" id="todoDisconnect" data-i18n="todo.disconnect">Disconnect</button>
@@ -6411,12 +6413,18 @@ $('mqttPassword').oninput = () => {
 };
 $('mqttPasswordRemove').onclick = () => { markRemoving(cfg.mqtt); cfg.mqtt.password = ''; $('mqttPassword').value = ''; renderMqtt(); changed(); };
 // Only the one-time user code is displayed. Closing Settings stops device-code polling.
-let todoRun = 0;
+let todoRun = 0, todoConnected = false;
+function todoScope() {
+  $('todoScope').textContent = $('todoWrite').checked ? 'Tasks.ReadWrite' : 'Tasks.Read';
+}
+$('todoWrite').onchange = todoScope;
 async function todoAccount(action, attempt) {
   const run = ++todoRun;
   const status = $('todoStatus'), code = $('todoCode');
-  const suffix = action === 'connect' ? '?client=' + encodeURIComponent($('todoClient').value.trim())
+  const write = $('todoWrite');
+  const suffix = action === 'connect' ? '?client=' + encodeURIComponent($('todoClient').value.trim()) + (write.checked ? '&write=true' : '')
     : action === 'poll' ? '?attempt=' + encodeURIComponent(attempt) : '';
+  write.disabled = true;
   $('todoConnect').disabled = true;
   if (action !== 'poll') code.hidden = true;
   try {
@@ -6433,6 +6441,9 @@ async function todoAccount(action, attempt) {
       setTimeout(() => { if (run === todoRun) todoAccount('poll', result.attempt || attempt); }, result.interval * 1000);
       return;
     }
+    todoConnected = !!result.connected;
+    write.checked = todoConnected && result.write === true;
+    todoScope();
     status.textContent = t(result.connected ? 's.cd.connected' : 's.cd.disconnected');
   } catch {
     if (run !== todoRun) return;
@@ -6440,7 +6451,8 @@ async function todoAccount(action, attempt) {
   }
   code.hidden = true;
   code.querySelector('strong').textContent = '';
-  $('todoConnect').disabled = false;
+  write.disabled = todoConnected;
+  $('todoConnect').disabled = todoConnected;
 }
 $('todoConnect').onclick = () => todoAccount('connect');
 $('todoDisconnect').onclick = () => todoAccount('disconnect');
